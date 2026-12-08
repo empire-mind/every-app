@@ -1,0 +1,116 @@
+name: Verify EveryApp 0.4.3 candidate
+
+on:
+  push:
+    branches: [ci/everyapp-043-verification]
+    paths: [.github/workflows/exact-candidate-verification.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: everyapp-043-verification
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify candidate (${{ matrix.check }})
+    if: github.repository == 'empire-mind/every-app'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [types, lint, unit, gateway-integration, cli-integration, workspace-build, release]
+    env:
+      CANDIDATE_SHA: 726a0d6728669768d6af8d135e34c78d9825c883
+    steps:
+      - name: Check out the exact candidate
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.CANDIDATE_SHA }}
+          fetch-depth: ${{ matrix.check == 'release' && '0' || '1' }}
+          persist-credentials: false
+
+      - name: Verify source identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf 'Workflow revision: %s\nChecked-out candidate: %s\nRun: %s (attempt %s)\n' \
+            "$GITHUB_WORKFLOW_SHA" "$CANDIDATE_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.23.1'
+
+      - name: Set up pinned pnpm
+        run: |
+          npm install --global --prefix "$RUNNER_TEMP/everyapp-tools" --ignore-scripts pnpm@10.34.5
+          printf '%s\n' "$RUNNER_TEMP/everyapp-tools/bin" >> "$GITHUB_PATH"
+
+      - name: Install locked dependencies and build the SDK
+        run: |
+          test "$(node --version)" = "v22.23.1"
+          test "$(pnpm --version)" = "10.34.5"
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm -C packages/sdk build
+
+      - name: Run the verification lane
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          case "$CHECK" in
+            types)
+              pnpm types:check
+              pnpm -C apps/every-app-gateway auth:check
+              pnpm -C packages/sdk check:esm-relative-imports
+              ;;
+            lint)
+              pnpm audit --audit-level critical
+              pnpm format:check
+              pnpm knip
+              ;;
+            unit)
+              pnpm -C apps/every-app-gateway test --maxWorkers=2
+              pnpm -C packages/cli test --maxWorkers=2
+              pnpm -r --no-bail --workspace-concurrency=2 --filter '!every-app-gateway' --filter '!everyapp' run test --maxWorkers=2
+              pnpm test:scripts
+              ;;
+            gateway-integration)
+              pnpm -C apps/every-app-gateway test:integration --maxWorkers=2
+              ;;
+            cli-integration)
+              pnpm -C packages/cli test:integration --maxWorkers=2
+              pnpm -C packages/cli build
+              pnpm -C packages/cli test:built
+              ;;
+            workspace-build)
+              pnpm -r --filter '!every-app-gateway' --filter '!everyapp' run build
+              ;;
+            release)
+              pnpm -C packages/cli build
+              release_version="$(node -p 'require("./packages/cli/package.json").version')"
+              test "$release_version" = "0.4.3"
+              for manifest in packages/sdk/package.json apps/every-app-gateway/package.json; do
+                test "$(node -p 'require(process.argv[1]).version' "./$manifest")" = "$release_version"
+              done
+              cli_version="$(node packages/cli/bin/everyapp.js --version)"
+              test "${cli_version%% (checkout *}" = "everyapp $release_version"
+              test -f packages/cli/starter/everyapp.config.ts
+              for package_dir in packages/sdk packages/cli; do
+                pack_manifest="$(cd "$package_dir" && npm pack --dry-run --json --ignore-scripts)"
+                node -e '
+                  const [pack] = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+                  const paths = pack.files.map(({ path }) => path);
+                  if (!paths.some(path => path.startsWith("dist/"))) process.exit(1);
+                  if (paths.some(path => /(^|\/)(\.dev\.vars|\.env)(\.|$)/.test(path) && !path.endsWith(".example"))) process.exit(1);
+                ' <<< "$pack_manifest"
+              done
+              pnpm -C apps/every-app-gateway build:release
+              EVERYAPP_CF_DRY_RUN=1 pnpm -C packages/cli exec vitest run src/lib/cfDryRun.test.ts
+              ;;
+            *)
+              printf 'Unknown verification lane: %s\n' "$CHECK" >&2
+              exit 2
+              ;;
+          esac

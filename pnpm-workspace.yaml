@@ -44,6 +44,8 @@ minimumReleaseAgeExclude:
 # tinypool 1.x, which has no fixed release. Standalone clones of the apps
 # don't see these and rely on their own package.json floors.
 overrides:
+  # Keep CommonJS cross-spawn consumers on a patched 7.x release.
+  "cross-spawn@7": 7.1.2
   jose: ^6.2.5
   seroval: ^1.6.7
   tinypool: ^2.1.2

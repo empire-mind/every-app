@@ -93,8 +93,8 @@ export class CfOutputError extends Error {
 
 /**
  * cf's strict-mode abort at the upload (a Worker changed in the dashboard or
- * through the API, run without a terminal). cf 1.0.0-beta.14 prints it on
- * stdout with no box on stderr and exits 1, so it is looked for in both.
+ * through the API, run without a terminal, and no `--force`). cf prints it
+ * on stdout with no box on stderr and exits 1, so it is looked for in both.
  */
 const STRICT_CONFLICT = /Aborting the upload operation because of conflicts/;
 
@@ -255,4 +255,15 @@ export function isNetworkDrop(error: unknown): boolean {
   return /fetch failed|Envelope Error|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|socket hang up|network/i.test(
     message,
   );
+}
+
+/**
+ * Whether Cloudflare answered 10007 ("This Worker does not exist on your
+ * account"). Right after a brand-new Worker is uploaded, Cloudflare's
+ * follow-up endpoints (subdomain, schedules, deployments) can briefly answer
+ * 10007 while the new script propagates; narrower than `not_found` so a
+ * missing D1 database, KV namespace, Workflow or queue is never retried.
+ */
+export function isWorkerNotFound(error: unknown): boolean {
+  return error instanceof CfError && error.apiCodes.includes(10007);
 }
